@@ -435,13 +435,21 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 	if err != nil {
 		return SyncResult{}, err
 	}
-	selection := selectModelPriceCollection(remotePrices, effectiveModels)
-	preserved := []string(nil)
-	if hasFailedSyncSource(sourceResults) {
-		existingPrices, err := s.store.LoadModelPrices(ctx)
+	// The prices page also submits the saved catalog. Never generate fuzzy
+	// suggestions that filterSelectionFeedback would immediately discard.
+	var existingPrices map[string]store.ModelPrice
+	if len(effectiveModels) != 0 || hasFailedSyncSource(sourceResults) {
+		existingPrices, err = s.store.LoadModelPrices(ctx)
 		if err != nil {
 			return SyncResult{}, err
 		}
+	}
+	selection, err := selectModelPriceCollectionForSync(ctx, remotePrices, effectiveModels, existingPrices)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	preserved := []string(nil)
+	if hasFailedSyncSource(sourceResults) {
 		selection, preserved = preserveFailedSourcePrices(selection, existingPrices, sourceResults, effectiveModels)
 	}
 	result, err := s.store.UpsertSyncedModelPrices(ctx, selection.Prices)
@@ -1366,16 +1374,27 @@ func selectModelPrices(prices map[string]store.ModelPrice, models []string) pric
 }
 
 func selectModelPriceCollection(collection modelPriceCollection, models []string) priceSelectionResult {
+	selection, _ := selectModelPriceCollectionForSync(context.Background(), collection, models, nil)
+	return selection
+}
+
+func selectModelPriceCollectionForSync(ctx context.Context, collection modelPriceCollection, models []string, saved map[string]store.ModelPrice) (priceSelectionResult, error) {
+	if err := ctx.Err(); err != nil {
+		return priceSelectionResult{}, err
+	}
 	result := priceSelectionResult{
 		Prices:  map[string]store.ModelPrice{},
 		Matched: map[string]store.ModelPrice{},
 	}
 	matcher := newModelPriceCollectionMatcher(collection)
 	if len(models) == 0 {
-		return matcher.selectAllUnambiguousModelPrices()
+		return matcher.selectAllUnambiguousModelPrices(), nil
 	}
 	seen := map[string]bool{}
 	for _, modelID := range models {
+		if err := ctx.Err(); err != nil {
+			return priceSelectionResult{}, err
+		}
 		normalized := strings.TrimSpace(modelID)
 		if normalized == "" || seen[normalized] {
 			continue
@@ -1393,6 +1412,11 @@ func selectModelPriceCollection(collection modelPriceCollection, models []string
 			}
 			continue
 		}
+		// This check must follow automatic matching: a saved price can
+		// still be refreshed, but never needs a suggestion.
+		if _, priced := saved[normalized]; priced {
+			continue
+		}
 		candidates := matcher.findCandidateModelPrices(normalized)
 		if len(candidates) > 0 {
 			result.Candidates = append(result.Candidates, SyncCandidateSet{
@@ -1403,7 +1427,7 @@ func selectModelPriceCollection(collection modelPriceCollection, models []string
 		}
 		result.Unmatched = append(result.Unmatched, normalized)
 	}
-	return result
+	return result, nil
 }
 
 func selectAllUnambiguousModelPrices(prices map[string]store.ModelPrice) priceSelectionResult {
