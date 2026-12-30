@@ -541,6 +541,7 @@ export function MonitoringCenterPage() {
     loading: usageLoading,
     error: usageError,
     modelPrices,
+    reloadModelPrices,
     apiKeyAliases,
     apiKeyAliasesLoaded,
     apiKeyAliasesError,
@@ -790,6 +791,8 @@ export function MonitoringCenterPage() {
     eventsLoadedCount,
     lastRefreshedAt: monitoringLastRefreshedAt,
     isTransitioningScope: monitoringScopeTransitioning,
+    analyticsInvalidated: monitoringAnalyticsInvalidated,
+    analyticsError: monitoringAnalyticsError,
     hasPresentationSnapshot: hasMonitoringPresentationSnapshot,
     refreshMeta,
     refreshInvalidatedAnalytics,
@@ -858,23 +861,32 @@ export function MonitoringCenterPage() {
   const previousCurrentLayerRef = useRef(isCurrentLayer);
   const previousMonitoringActiveRef = useRef(isMonitoringActive);
 
-  const refreshAll = useCallback(async () => {
-    lastAutoRefreshAtRef.current = Date.now();
-    const [, metaPayload] = await Promise.all([
-      loadApiKeyAliases(),
-      refreshMeta(false),
-      loadHeaderSnapshots(),
-    ]);
-    if (!metaPayload?.authFilesLoaded) return;
-    const hasUncoveredRevision = Object.entries(
-      requestedCredentialMutationRevisionsRef.current
-    ).some(
-      ([key, revision]) => revision > (coveredCredentialMutationRevisionsRef.current[key] ?? 0)
-    );
-    if (hasUncoveredRevision && !credentialMutationRefreshPromiseRef.current) {
-      setCredentialMutationRefreshKick((current) => current + 1);
-    }
-  }, [loadApiKeyAliases, loadHeaderSnapshots, refreshMeta]);
+  const refreshAll = useCallback(
+    async (options?: { includeModelPrices?: boolean }) => {
+      const includeModelPrices = options?.includeModelPrices ?? true;
+      lastAutoRefreshAtRef.current = Date.now();
+      const [, metaPayload] = await Promise.all([
+        loadApiKeyAliases(),
+        refreshMeta(false),
+        loadHeaderSnapshots(),
+        ...(includeModelPrices ? [reloadModelPrices?.({ silent: true }) ?? Promise.resolve()] : []),
+      ]);
+      if (!metaPayload?.authFilesLoaded) return;
+      const hasUncoveredRevision = Object.entries(
+        requestedCredentialMutationRevisionsRef.current
+      ).some(
+        ([key, revision]) => revision > (coveredCredentialMutationRevisionsRef.current[key] ?? 0)
+      );
+      if (hasUncoveredRevision && !credentialMutationRefreshPromiseRef.current) {
+        setCredentialMutationRefreshKick((current) => current + 1);
+      }
+    },
+    [loadApiKeyAliases, loadHeaderSnapshots, refreshMeta, reloadModelPrices]
+  );
+
+  const handleManualRefreshAll = useCallback(async () => {
+    await refreshAll({ includeModelPrices: true });
+  }, [refreshAll]);
 
   useEffect(() => {
     if (!isCurrentLayer || !connectionFingerprint) return;
@@ -1028,7 +1040,7 @@ export function MonitoringCenterPage() {
     setCurrentAccountPage(1);
   }, [setCurrentAccountPage]);
 
-  useHeaderRefresh(refreshAll, isCurrentLayer);
+  useHeaderRefresh(handleManualRefreshAll, isCurrentLayer);
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const updateVisibility = () => setDocumentVisible(document.visibilityState !== 'hidden');
@@ -1037,7 +1049,7 @@ export function MonitoringCenterPage() {
   }, []);
   useInterval(
     () => {
-      void refreshAll().catch(() => {});
+      void refreshAll({ includeModelPrices: false }).catch(() => {});
     },
     resolveMonitoringAutoRefreshDelay({
       isCurrentLayer, documentVisible, connectionStatus, autoRefreshMs,
@@ -1063,11 +1075,17 @@ export function MonitoringCenterPage() {
       now - lastAutoRefreshAtRef.current >= refreshIntervalMs
     ) {
       lastAutoRefreshAtRef.current = now;
-      void refreshAll().catch(() => {});
+      void Promise.all([
+        refreshAll({ includeModelPrices: false }),
+        reloadModelPrices?.({ silent: true, onlyIfInvalidated: true }) ?? Promise.resolve(),
+      ]).catch(() => {});
       return;
     }
     if (becameMonitoringActive) {
-      void refreshInvalidatedAnalytics().catch(() => {});
+      void Promise.all([
+        refreshInvalidatedAnalytics(),
+        reloadModelPrices?.({ silent: true, onlyIfInvalidated: true }) ?? Promise.resolve(),
+      ]).catch(() => {});
     }
   }, [
     autoRefreshMs,
@@ -1075,6 +1093,7 @@ export function MonitoringCenterPage() {
     isMonitoringActive,
     refreshAll,
     refreshInvalidatedAnalytics,
+    reloadModelPrices,
   ]);
 
   useEffect(() => {
@@ -1127,7 +1146,7 @@ export function MonitoringCenterPage() {
   const combinedError = monitoringUnavailable
     ? monitoringError
     : [apiKeyDeepLinkError, usageError, monitoringError].filter(Boolean).join('；');
-  const hasPrices = Object.keys(modelPrices).length > 0 || (Number.isFinite(monitoringSummary.totalCost) && monitoringSummary.totalCost > 0);
+  const rawHasPrices = Object.keys(modelPrices).length > 0;
   const pricingUnavailable = Boolean(monitoringCoverage?.pricing_unavailable);
 
   useEffect(() => {
@@ -1301,6 +1320,19 @@ export function MonitoringCenterPage() {
   );
 
   const scopedSummary = monitoringSummary;
+  // Keep server-derived aggregate costs aligned with the displayed snapshot while an
+  // invalidated pre-pricing summary (totalCost === 0 on billable calls) is revalidating,
+  // without hiding client-recomputed realtime row costs or masking a failed revalidation.
+  const waitingForPricedAggregate = Boolean(
+    rawHasPrices &&
+      monitoringAnalyticsInvalidated &&
+      !monitoringAnalyticsError &&
+      scopedSummary.totalCalls > 0 &&
+      scopedSummary.totalCost === 0
+  );
+  const hasServerPricedAggregate =
+    Number.isFinite(scopedSummary.totalCost) && scopedSummary.totalCost > 0;
+  const hasPrices = hasServerPricedAggregate || (rawHasPrices && !waitingForPricedAggregate);
   const accountRows = monitoringAccountRows;
   const apiKeyRows = monitoringApiKeyRows;
   const { accountCount, apiKeyCount } = useMemo(
@@ -2815,7 +2847,7 @@ export function MonitoringCenterPage() {
             onTimeRangeChange={handleTimeRangeChange}
             onCustomRangeApply={handleCustomRangeApply}
             onAutoRefreshChange={handleAutoRefreshChange}
-            onRefreshAll={refreshAll}
+            onRefreshAll={handleManualRefreshAll}
             onAccountFilterChange={handleAccountFilterChange}
             onProviderChange={handleProviderChange}
             onModelChange={handleModelChange}
@@ -2920,7 +2952,7 @@ export function MonitoringCenterPage() {
               eventsTotalCount={eventsTotalCount}
               eventsLoadedCount={eventsLoadedCount}
               overallLoading={overallLoading}
-              hasPrices={hasPrices}
+              hasPrices={rawHasPrices}
               pricingUnavailable={pricingUnavailable}
               accountDisplayMode={accountDisplayMode}
               locale={i18n.language}
