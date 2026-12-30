@@ -1,8 +1,11 @@
 import type { RouteObject } from 'react-router-dom';
-import { MainLayout } from '@/components/layout/MainLayout';
+import { Suspense, lazy } from 'react';
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { LoginPage } from '@/pages/LoginPage';
 import { ProtectedRoute } from '@/router/ProtectedRoute';
 import { RootShell } from './RootShell';
+
+const MainLayout = lazy(async () => ({ default: (await import('@/components/layout/MainLayout')).MainLayout }));
 
 const appRoutes: RouteObject[] = [
   {
@@ -13,7 +16,7 @@ const appRoutes: RouteObject[] = [
         path: '/*',
         element: (
           <ProtectedRoute>
-            <MainLayout />
+            <Suspense fallback={<LoadingSpinner size={28} />}><MainLayout /></Suspense>
           </ProtectedRoute>
         ),
       },

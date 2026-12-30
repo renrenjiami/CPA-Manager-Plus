@@ -179,6 +179,7 @@ type UsagePricingAccountSnapshot struct {
 }
 
 type Store struct {
+	rollupCatchUpGate              chan struct{}
 	db                             *sql.DB
 	modelPricesMu                  sync.RWMutex
 	derivedMaintenanceMu           sync.Mutex
@@ -224,6 +225,7 @@ func Open(path string, protector ...*security.Protector) (*Store, error) {
 
 func New(db *sql.DB, protector ...*security.Protector) *Store {
 	return &Store{
+		rollupCatchUpGate:   make(chan struct{}, 1),
 		db:                  db,
 		Settings:            setting.New(db, protector...),
 		UsageEvents:         usageevent.New(db),
@@ -652,7 +654,9 @@ func (s *Store) CatchUpUsageHourlyAggregate(ctx context.Context, limit int, nowM
 	if !ready {
 		return UsageHourlyAggregateCatchUpResult{Pending: true}, nil
 	}
-	return s.UsageAggregates.CatchUp(ctx, limit, nowMS)
+	return runRollupCatchUp(ctx, s.rollupCatchUpGate, func() (UsageHourlyAggregateCatchUpResult, error) {
+		return s.UsageAggregates.CatchUp(ctx, limit, nowMS)
+	})
 }
 
 func (s *Store) RecordUsageHourlyAggregateFailure(ctx context.Context, aggregateErr error, nowMS int64) error {
@@ -702,7 +706,9 @@ func (s *Store) CatchUpUsagePricing(ctx context.Context, limit int, nowMS int64)
 	if !ready {
 		return UsagePricingCatchUpResult{Pending: true}, nil
 	}
-	result, err := s.UsagePricing.CatchUp(ctx, limit, nowMS)
+	result, err := runRollupCatchUp(ctx, s.rollupCatchUpGate, func() (UsagePricingCatchUpResult, error) {
+		return s.UsagePricing.CatchUp(ctx, limit, nowMS)
+	})
 	if err != nil && errors.Is(err, usagepricing.ErrRetainedPricingHistoryIncomplete) {
 		return result, fmt.Errorf("%w: %w", ErrUsagePricingCoverageIncomplete, err)
 	}
@@ -750,7 +756,9 @@ func (s *Store) CatchUpUsageMonitoringStats(ctx context.Context, limit int, nowM
 	if !ready {
 		return UsageMonitoringCatchUpResult{Pending: true}, nil
 	}
-	return s.UsageMonitoring.CatchUpStats(ctx, limit, nowMS)
+	return runRollupCatchUp(ctx, s.rollupCatchUpGate, func() (UsageMonitoringCatchUpResult, error) {
+		return s.UsageMonitoring.CatchUpStats(ctx, limit, nowMS)
+	})
 }
 
 func (s *Store) CatchUpUsageMonitoringProjection(ctx context.Context, limit int, nowMS int64) (UsageMonitoringCatchUpResult, error) {
@@ -761,15 +769,21 @@ func (s *Store) CatchUpUsageMonitoringProjection(ctx context.Context, limit int,
 	if !ready {
 		return UsageMonitoringCatchUpResult{Pending: true}, nil
 	}
-	return s.UsageMonitoring.CatchUpProjection(ctx, limit, nowMS)
+	return runRollupCatchUp(ctx, s.rollupCatchUpGate, func() (UsageMonitoringCatchUpResult, error) {
+		return s.UsageMonitoring.CatchUpProjection(ctx, limit, nowMS)
+	})
 }
 
 func (s *Store) CatchUpUsageMonitoringMetadata(ctx context.Context, limit int, nowMS int64) (UsageMonitoringCatchUpResult, error) {
-	return s.UsageMonitoring.CatchUpMetadata(ctx, limit, nowMS)
+	return runRollupCatchUp(ctx, s.rollupCatchUpGate, func() (UsageMonitoringCatchUpResult, error) {
+		return s.UsageMonitoring.CatchUpMetadata(ctx, limit, nowMS)
+	})
 }
 
 func (s *Store) CatchUpCodexLegacyIdentityEvidence(ctx context.Context, limit int, nowMS int64) (UsageMonitoringCatchUpResult, error) {
-	return s.UsageMonitoring.CatchUpCodexLegacyIdentityEvidence(ctx, limit, nowMS)
+	return runRollupCatchUp(ctx, s.rollupCatchUpGate, func() (UsageMonitoringCatchUpResult, error) {
+		return s.UsageMonitoring.CatchUpCodexLegacyIdentityEvidence(ctx, limit, nowMS)
+	})
 }
 
 func (s *Store) RecordUsageMonitoringFailure(ctx context.Context, rollupName string, rollupErr error, nowMS int64) error {
@@ -1032,6 +1046,7 @@ type HistoryEvidenceRollupResult struct {
 //   - |R| == coreCalls == oldCalls == |H| (from the active revision-fenced link),
 //   - |R ∩ H| == oldCalls via ExactHistoryEventMatchSQL over usage_monitoring_event_projection_v1
 //     for account_key = q.AccountKey within [OldFirstMS, OldLastMS].
+//
 // Since R and H are finite sets with |R| = |H| = |R ∩ H|, R == H is exact.
 // Any query that cannot prove R == H falls back to the raw MergeHistoryAccountWindowStats path.
 func (s *Store) LoadHistoryEvidencePricingRows(
@@ -1191,7 +1206,9 @@ func (s *Store) CatchUpAccountHistoryRollups(ctx context.Context, limit int, now
 	if !ready {
 		return UsageRollupCatchUpResult{Pending: true}, nil
 	}
-	return s.UsageRollups.CatchUpAccountHistory(ctx, limit, nowMS)
+	return runRollupCatchUp(ctx, s.rollupCatchUpGate, func() (UsageRollupCatchUpResult, error) {
+		return s.UsageRollups.CatchUpAccountHistory(ctx, limit, nowMS)
+	})
 }
 
 func (s *Store) CatchUpDashboardHourlyRollups(ctx context.Context, limit int, nowMS int64) (UsageRollupCatchUpResult, error) {
@@ -1202,7 +1219,47 @@ func (s *Store) CatchUpDashboardHourlyRollups(ctx context.Context, limit int, no
 	if !ready {
 		return UsageRollupCatchUpResult{Pending: true}, nil
 	}
-	return s.UsageRollups.CatchUpDashboardHourly(ctx, limit, nowMS)
+	return runRollupCatchUp(ctx, s.rollupCatchUpGate, func() (UsageRollupCatchUpResult, error) {
+		return s.UsageRollups.CatchUpDashboardHourly(ctx, limit, nowMS)
+	})
+}
+
+const rollupCatchUpRetryLimit = 3
+
+func runRollupCatchUp[T any](ctx context.Context, gate chan struct{}, catchUp func() (T, error)) (T, error) {
+	if gate == nil {
+		return catchUp()
+	}
+	var zero T
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
+
+	for attempt := 0; ; attempt++ {
+		result, err := catchUp()
+		if err == nil || !isSQLiteBusyError(err) || attempt+1 >= rollupCatchUpRetryLimit {
+			return result, err
+		}
+		delay := time.Duration(1<<attempt) * 50 * time.Millisecond
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return zero, ctx.Err()
+		}
+	}
+}
+
+func isSQLiteBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "database is locked") || strings.Contains(message, "sqlite_busy")
 }
 
 func (s *Store) AccountHistoryRollupCheckpoint(ctx context.Context) (UsageRollupCheckpoint, error) {
