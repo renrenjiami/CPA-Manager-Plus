@@ -30,11 +30,7 @@ import substitutionPairsPanelSource from './components/SubstitutionPairsPanel.ts
 import tokenAnatomyStripSource from './components/TokenAnatomyStrip.tsx?raw';
 import usageHookSource from './hooks/useUsageAnalytics.ts?raw';
 import usageMetaHookSource from './hooks/useUsageAnalyticsMeta.ts?raw';
-const usageAnalyticsPageImport = `import { UsageAnalyticsPage } from '${[
-  '@',
-  'pages',
-  'UsageAnalyticsPage',
-].join('/')}';`;
+const usageAnalyticsPageImport = "const UsageAnalyticsPage = lazy(async () => ({ default: (await import('@/pages/UsageAnalyticsPage')).UsageAnalyticsPage }));";
 
 describe('usage analytics app wiring', () => {
   it('registers /usage-analytics behind the request monitoring gate', () => {

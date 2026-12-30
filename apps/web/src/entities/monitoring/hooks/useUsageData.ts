@@ -91,11 +91,13 @@ export interface UsageImportOptions {
 
 export interface UseUsageDataOptions {
   loadUsageEvents?: boolean;
+  loadModelPriceBook?: boolean;
   paused?: boolean;
 }
 
 export function useUsageData({
   loadUsageEvents = true,
+  loadModelPriceBook = true,
   paused = false,
 }: UseUsageDataOptions = {}): UseUsageDataReturn {
   const managementKey = useAuthStore((state) => state.managementKey);
@@ -477,20 +479,24 @@ export function useUsageData({
     if (paused) {
       return;
     }
-    const pricesSnapshot = !availabilityChecking
-      ? readSwrSnapshot<Record<string, ModelPrice>>(swrScopeKey, MODEL_PRICES_SWR_QUERY_KEY)
-      : null;
-    if (pricesSnapshot && !pricesSnapshot.isStale) {
-      if (!modelPricesLoadedRef.current) {
-        modelPricesLoadedRef.current = true;
-        setModelPricesLoaded(true);
-        confirmedModelPricesRef.current = pricesSnapshot.data;
-        modelPricesRef.current = pricesSnapshot.data;
-        setModelPricesState(pricesSnapshot.data);
+    if (loadModelPriceBook) {
+      const pricesSnapshot = !availabilityChecking
+        ? readSwrSnapshot<Record<string, ModelPrice>>(swrScopeKey, MODEL_PRICES_SWR_QUERY_KEY)
+        : null;
+      if (pricesSnapshot && !pricesSnapshot.isStale) {
+        if (!modelPricesLoadedRef.current) {
+          modelPricesLoadedRef.current = true;
+          setModelPricesLoaded(true);
+          confirmedModelPricesRef.current = pricesSnapshot.data;
+          modelPricesRef.current = pricesSnapshot.data;
+          setModelPricesState(pricesSnapshot.data);
+        }
+        setModelPricesLoading(false);
+      } else {
+        void loadModelPricesFromStorage({ silent: Boolean(pricesSnapshot) });
       }
-      setModelPricesLoading(false);
     } else {
-      void loadModelPricesFromStorage({ silent: Boolean(pricesSnapshot) });
+      setModelPricesLoading(false);
     }
     const aliasesSnapshot = !availabilityChecking
       ? readSwrSnapshot<ApiKeyAlias[]>(swrScopeKey, API_KEY_ALIASES_SWR_QUERY_KEY)
@@ -508,6 +514,7 @@ export function useUsageData({
     availabilityChecking,
     loadApiKeyAliases,
     loadModelPricesFromStorage,
+    loadModelPriceBook,
     loadUsage,
     paused,
     swrScopeKey,

@@ -7,37 +7,40 @@ import {
   type Location,
   type RouteObject,
 } from 'react-router-dom';
-import { AccountsPage } from '@/pages/AccountsPage';
-import { DashboardPage } from '@/pages/DashboardPage';
-import { AiProvidersPage } from '@/pages/AiProvidersPage';
-import { AiProvidersClaudeEditLayout } from '@/pages/AiProvidersClaudeEditLayout';
-import { AiProvidersClaudeEditPage } from '@/pages/AiProvidersClaudeEditPage';
-import { AiProvidersClaudeModelsPage } from '@/pages/AiProvidersClaudeModelsPage';
-import { AiProvidersCodexEditPage } from '@/pages/AiProvidersCodexEditPage';
-import { AiProvidersGeminiEditPage } from '@/pages/AiProvidersGeminiEditPage';
-import { AiProvidersOpenAIEditLayout } from '@/pages/AiProvidersOpenAIEditLayout';
-import { AiProvidersOpenAIEditPage } from '@/pages/AiProvidersOpenAIEditPage';
-import { AiProvidersOpenAIModelsPage } from '@/pages/AiProvidersOpenAIModelsPage';
-import { AiProvidersVertexEditPage } from '@/pages/AiProvidersVertexEditPage';
-import { OAuthPage } from '@/pages/OAuthPage';
-import { UsageAnalyticsPage } from '@/pages/UsageAnalyticsPage';
-import { UsageMaintenancePage } from '@/pages/UsageMaintenancePage';
-import { MonitoringCenterPage } from '@/pages/MonitoringCenterPage';
-import { AccountActionCandidatesPage } from '@/pages/AccountActionCandidatesPage';
-import { ModelPricesPage } from '@/pages/ModelPricesPage';
-import { ConfigPage } from '@/pages/ConfigPage';
-import { LogsPage } from '@/pages/LogsPage';
-import { PluginResourcePage } from '@/pages/PluginResourcePage';
-import { PluginsPage } from '@/pages/PluginsPage';
-import { SystemPage } from '@/pages/SystemPage';
-import { RuntimeStatusPage } from '@/pages/RuntimeStatusPage';
-import { ManagerUpdatePage } from '@/pages/ManagerUpdatePage';
 import { SplashScreen } from '@/components/common/SplashScreen';
 import { pluginsApi } from '@/services/api';
 import { usePanelFeatureAvailability } from '@/hooks/usePanelFeatureAvailability';
 import { ensureRouteBasePathname } from '@/router/routeBase';
 import { useAuthStore, useConfigStore } from '@/stores';
 import { isConfigRequestSupersededError } from '@/stores/useConfigStore';
+
+import { lazy, Suspense } from 'react';
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
+const AccountsPage = lazy(async () => ({ default: (await import('@/pages/AccountsPage')).AccountsPage }));
+const DashboardPage = lazy(async () => ({ default: (await import('@/pages/DashboardPage')).DashboardPage }));
+const AiProvidersPage = lazy(async () => ({ default: (await import('@/pages/AiProvidersPage')).AiProvidersPage }));
+const AiProvidersClaudeEditLayout = lazy(async () => ({ default: (await import('@/pages/AiProvidersClaudeEditLayout')).AiProvidersClaudeEditLayout }));
+const AiProvidersClaudeEditPage = lazy(async () => ({ default: (await import('@/pages/AiProvidersClaudeEditPage')).AiProvidersClaudeEditPage }));
+const AiProvidersClaudeModelsPage = lazy(async () => ({ default: (await import('@/pages/AiProvidersClaudeModelsPage')).AiProvidersClaudeModelsPage }));
+const AiProvidersCodexEditPage = lazy(async () => ({ default: (await import('@/pages/AiProvidersCodexEditPage')).AiProvidersCodexEditPage }));
+const AiProvidersGeminiEditPage = lazy(async () => ({ default: (await import('@/pages/AiProvidersGeminiEditPage')).AiProvidersGeminiEditPage }));
+const AiProvidersOpenAIEditLayout = lazy(async () => ({ default: (await import('@/pages/AiProvidersOpenAIEditLayout')).AiProvidersOpenAIEditLayout }));
+const AiProvidersOpenAIEditPage = lazy(async () => ({ default: (await import('@/pages/AiProvidersOpenAIEditPage')).AiProvidersOpenAIEditPage }));
+const AiProvidersOpenAIModelsPage = lazy(async () => ({ default: (await import('@/pages/AiProvidersOpenAIModelsPage')).AiProvidersOpenAIModelsPage }));
+const AiProvidersVertexEditPage = lazy(async () => ({ default: (await import('@/pages/AiProvidersVertexEditPage')).AiProvidersVertexEditPage }));
+const OAuthPage = lazy(async () => ({ default: (await import('@/pages/OAuthPage')).OAuthPage }));
+const UsageAnalyticsPage = lazy(async () => ({ default: (await import('@/pages/UsageAnalyticsPage')).UsageAnalyticsPage }));
+const UsageMaintenancePage = lazy(async () => ({ default: (await import('@/pages/UsageMaintenancePage')).UsageMaintenancePage }));
+const MonitoringCenterPage = lazy(async () => ({ default: (await import('@/pages/MonitoringCenterPage')).MonitoringCenterPage }));
+const AccountActionCandidatesPage = lazy(async () => ({ default: (await import('@/pages/AccountActionCandidatesPage')).AccountActionCandidatesPage }));
+const ModelPricesPage = lazy(async () => ({ default: (await import('@/pages/ModelPricesPage')).ModelPricesPage }));
+const ConfigPage = lazy(async () => ({ default: (await import('@/pages/ConfigPage')).ConfigPage }));
+const LogsPage = lazy(async () => ({ default: (await import('@/pages/LogsPage')).LogsPage }));
+const PluginResourcePage = lazy(async () => ({ default: (await import('@/pages/PluginResourcePage')).PluginResourcePage }));
+const PluginsPage = lazy(async () => ({ default: (await import('@/pages/PluginsPage')).PluginsPage }));
+const SystemPage = lazy(async () => ({ default: (await import('@/pages/SystemPage')).SystemPage }));
+const RuntimeStatusPage = lazy(async () => ({ default: (await import('@/pages/RuntimeStatusPage')).RuntimeStatusPage }));
+const ManagerUpdatePage = lazy(async () => ({ default: (await import('@/pages/ManagerUpdatePage')).ManagerUpdatePage }));
 
 type FeatureKey = 'requestMonitoring' | 'modelPrices';
 
@@ -446,5 +449,6 @@ export function MainRoutes({ location, routeBase }: { location?: Location; route
     [location, routeBase]
   );
 
-  return useRoutes(mainRoutes, routeLocation);
+  const element = useRoutes(mainRoutes, routeLocation);
+  return <Suspense fallback={<LoadingSpinner />}>{element}</Suspense>;
 }

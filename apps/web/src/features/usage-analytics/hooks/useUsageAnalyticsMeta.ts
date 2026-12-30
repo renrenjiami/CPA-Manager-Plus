@@ -34,6 +34,7 @@ export function useUsageAnalyticsMeta(language?: string) {
   const { apiKeyAliases, apiKeyAliasesLoaded, apiKeyAliasesError, loadApiKeyAliases } =
     useUsageData({
       loadUsageEvents: false,
+      loadModelPriceBook: false,
       paused: !isRouteActive,
     });
 
