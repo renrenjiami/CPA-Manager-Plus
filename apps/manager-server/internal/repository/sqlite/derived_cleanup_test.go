@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/http/middleware"
 	quotasnapshotrepo "github.com/seakee/cpa-manager-plus/apps/manager-server/internal/repository/quotasnapshot"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/repository/usageprojection"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usageidentity"
@@ -41,6 +44,22 @@ func TestDerivedIndexesAreDeferredUntilPostListenMaintenance(t *testing.T) {
 			t.Fatalf("post-listen index %s count = %d, want 1", index.name, count)
 		}
 	}
+	for _, query := range []struct {
+		sql       string
+		indexName string
+	}{
+		{`EXPLAIN QUERY PLAN SELECT api_key_id FROM gateway_api_key_source_bindings WHERE api_key_hash = ?`, "idx_gateway_api_key_binding_history_hash"},
+		{`EXPLAIN QUERY PLAN SELECT credential_id FROM gateway_credential_source_bindings WHERE source_auth_id = ?`, "idx_gateway_credential_binding_history_auth_id"},
+	} {
+		var id, parent, unused int
+		var detail string
+		if err := db.QueryRow(query.sql, "source").Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatalf("explain history lookup: %v", err)
+		}
+		if !strings.Contains(detail, query.indexName) {
+			t.Fatalf("history lookup plan = %q, want %s", detail, query.indexName)
+		}
+	}
 }
 
 func TestDerivedIndexesOnNonEmptyTablesRequireOfflineCleanup(t *testing.T) {
@@ -56,6 +75,22 @@ func TestDerivedIndexesOnNonEmptyTablesRequireOfflineCleanup(t *testing.T) {
 	) values (?, 0, 'model', '', '', '', '', '', '', '', '', 1)`, usageidentity.ModelFormatVersion); err != nil {
 		t.Fatalf("seed non-empty upgrade table: %v", err)
 	}
+	for _, statement := range []string{
+		`insert into gateway_api_key_identities (id, revision, lifecycle, created_at_ms, updated_at_ms)
+			values ('key', 1, 'active', 1, 1)`,
+		`insert into gateway_credential_identities (id, revision, lifecycle, created_at_ms, updated_at_ms)
+			values ('credential', 1, 'active', 1, 1)`,
+		`insert into gateway_api_key_source_bindings
+			(api_key_id, runtime_identity, api_key_hash, first_seen_at_ms, last_seen_at_ms)
+			values ('key', 'runtime', 'hash', 1, 1)`,
+		`insert into gateway_credential_source_bindings
+			(credential_id, runtime_identity, source_auth_id, first_seen_at_ms, last_seen_at_ms)
+			values ('credential', 'runtime', 'auth', 1, 1)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("seed source binding history: %v", err)
+		}
+	}
 
 	ctx := context.Background()
 	if err := RunDerivedStartupMaintenance(ctx, db); err != nil {
@@ -68,6 +103,11 @@ func TestDerivedIndexesOnNonEmptyTablesRequireOfflineCleanup(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("revision index count after startup = %d, want deferred", count)
+	}
+	for _, name := range []string{"idx_gateway_api_key_binding_history_hash", "idx_gateway_credential_binding_history_auth_id"} {
+		if err := db.QueryRow(`select count(*) from sqlite_master where type = 'index' and name = ?`, name).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("binding history index %s after startup = %d, err = %v", name, count, err)
+		}
 	}
 	result, err := CleanupDerivedOffline(ctx, db)
 	if err != nil {
@@ -82,6 +122,11 @@ func TestDerivedIndexesOnNonEmptyTablesRequireOfflineCleanup(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("revision index count after offline cleanup = %d, want 1", count)
+	}
+	for _, name := range []string{"idx_gateway_api_key_binding_history_hash", "idx_gateway_credential_binding_history_auth_id"} {
+		if err := db.QueryRow(`select count(*) from sqlite_master where type = 'index' and name = ?`, name).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("binding history index %s after offline cleanup = %d, err = %v", name, count, err)
+		}
 	}
 }
 
@@ -954,5 +999,186 @@ func assertDerivedCleanupCursor(t testing.TB, db *sql.DB, targetName string, wan
 	}
 	if lastRowID != wantRowID {
 		t.Fatalf("derived cleanup cursor %s = %d, want %d", targetName, lastRowID, wantRowID)
+	}
+}
+
+func TestCleanupDerivedOnlineDefersDuringTrialHoldAndResumesAfterRelease(t *testing.T) {
+	t.Cleanup(func() {
+		middleware.SetProcessTrialHoldGate(nil)
+		middleware.ReleaseProcessTrialHold()
+	})
+	gate := middleware.NewTrialHoldGate(false, "launcher-secret-token")
+	middleware.SetProcessTrialHoldGate(gate)
+	db, err := Open(filepath.Join(t.TempDir(), "usage.sqlite"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	if _, err := db.Exec(`insert into usage_events (
+		id, request_id, event_hash, timestamp_ms, timestamp, model, created_at_ms
+	) values (1, 1, 1, 1, 1, 'model', 1)`); err != nil {
+		t.Fatalf("seed usage event: %v", err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin projection seed: %v", err)
+	}
+	if err := usageprojection.UpsertEventRange(ctx, tx, 0, 1, 1); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("seed projection event: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit projection event: %v", err)
+	}
+	if _, err := db.Exec(`delete from settings where key = ?`, usageMonitoringModelFormatVersionKey); err != nil {
+		t.Fatalf("force monitoring projection recovery: %v", err)
+	}
+	if err := ensureUsageMonitoringProjectionIdentity(db); err != nil {
+		t.Fatalf("recover monitoring projection: %v", err)
+	}
+
+	middleware.EngageProcessTrialHold()
+	processed, held, err := cleanupDerivedUntilIdleOnline(ctx, db)
+	if err != nil || !held || processed != 0 {
+		t.Fatalf("expected online derived cleanup deferred under TrialHold, got processed=%d held=%t err=%v", processed, held, err)
+	}
+
+	middleware.ReleaseProcessTrialHold()
+	processed, held, err = cleanupDerivedUntilIdleOnline(ctx, db)
+	if err != nil || held || processed == 0 {
+		t.Fatalf("expected online derived cleanup to resume after release, got processed=%d held=%t err=%v", processed, held, err)
+	}
+}
+
+func TestStartDerivedMaintenanceTrackedWithInitialDelay(t *testing.T) {
+	t.Run("cancels cleanly before initialDelay expires without deleting stale rows", func(t *testing.T) {
+		db, err := Open(filepath.Join(t.TempDir(), "usage.sqlite"))
+		if err != nil {
+			t.Fatalf("open sqlite: %v", err)
+		}
+		defer db.Close()
+
+		if _, err := db.Exec(`insert into usage_monitoring_selector_daily_rollups_v1 (
+			model_format_revision, bucket_ms, model, api_key_hash, provider,
+			auth_file_snapshot, account_snapshot, auth_label_snapshot,
+			auth_index, source, source_hash, updated_at_ms
+		) values ('stale-revision', 0, 'model', '', '', '', '', '', '', '', '', 1)`); err != nil {
+			t.Fatalf("seed stale selector row: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		wait := StartDerivedMaintenanceTrackedWithInitialDelay(ctx, db, time.Hour)
+		cancel()
+
+		done := make(chan struct{})
+		go func() {
+			wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("StartDerivedMaintenanceTrackedWithInitialDelay did not exit on ctx cancel")
+		}
+
+		var staleCount int
+		if err := db.QueryRow(`select count(*) from usage_monitoring_selector_daily_rollups_v1 where model_format_revision = 'stale-revision'`).Scan(&staleCount); err != nil {
+			t.Fatalf("count stale rows: %v", err)
+		}
+		if staleCount != 1 {
+			t.Fatalf("staleCount = %d after canceled initialDelay, want 1", staleCount)
+		}
+	})
+
+	t.Run("delays initial cleanup pass until initialDelay elapses", func(t *testing.T) {
+		db, err := Open(filepath.Join(t.TempDir(), "usage.sqlite"))
+		if err != nil {
+			t.Fatalf("open sqlite: %v", err)
+		}
+		defer db.Close()
+
+		if _, err := db.Exec(`insert into usage_monitoring_selector_daily_rollups_v1 (
+			model_format_revision, bucket_ms, model, api_key_hash, provider,
+			auth_file_snapshot, account_snapshot, auth_label_snapshot,
+			auth_index, source, source_hash, updated_at_ms
+		) values ('stale-revision', 0, 'model', '', '', '', '', '', '', '', '', 1)`); err != nil {
+			t.Fatalf("seed stale selector row: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		wait := StartDerivedMaintenanceTrackedWithInitialDelay(ctx, db, 120*time.Millisecond)
+		defer func() {
+			cancel()
+			wait()
+		}()
+
+		time.Sleep(20 * time.Millisecond)
+		var earlyCount int
+		if err := db.QueryRow(`select count(*) from usage_monitoring_selector_daily_rollups_v1 where model_format_revision = 'stale-revision'`).Scan(&earlyCount); err != nil {
+			t.Fatalf("count early stale rows: %v", err)
+		}
+		if earlyCount != 1 {
+			t.Fatalf("stale rows cleaned too early during initialDelay: count=%d, want 1", earlyCount)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			var remaining int
+			if err := db.QueryRow(`select count(*) from usage_monitoring_selector_daily_rollups_v1 where model_format_revision = 'stale-revision'`).Scan(&remaining); err != nil {
+				t.Fatalf("count remaining stale rows: %v", err)
+			}
+			if remaining == 0 {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatal("stale rows were not cleaned after initialDelay elapsed")
+	})
+}
+
+func TestCleanupStaleDerivedTargetSkipsWriteLockWhenScannedZeroAndCursorMatches(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "usage.sqlite")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ctx := context.Background()
+	// Prime cleanup cursors so every target has an initialized matching token.
+	if _, err := cleanupDerivedUntilIdle(ctx, db); err != nil {
+		t.Fatalf("initial cleanupDerivedUntilIdle: %v", err)
+	}
+
+	// Hold a BEGIN IMMEDIATE write transaction on a separate connection.
+	// With read-only precheck, every idle target with matching cursor/token and
+	// zero rows past last_rowid must complete without acquiring a write lock.
+	blocker, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open blocker sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = blocker.Close() })
+	tx, err := blocker.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin blocker tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	targets, err := staleDerivedCleanupTargets(ctx, db)
+	if err != nil {
+		t.Fatalf("staleDerivedCleanupTargets: %v", err)
+	}
+	quickCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	for _, target := range targets {
+		processed, pending, err := cleanupStaleDerivedTargetBatch(quickCtx, db, target, derivedCleanupBatchLimit)
+		if err != nil {
+			t.Fatalf("idle target %s acquired write lock unexpectedly: %v", target.name, err)
+		}
+		if processed != 0 || pending {
+			t.Fatalf("idle target %s = (processed=%d, pending=%v), want (0, false)", target.name, processed, pending)
+		}
 	}
 }
