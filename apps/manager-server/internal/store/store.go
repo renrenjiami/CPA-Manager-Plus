@@ -442,10 +442,28 @@ func (s *Store) SaveModelPrices(ctx context.Context, prices map[string]ModelPric
 	return s.ModelPrices.ReplaceAll(ctx, prices)
 }
 
+func (s *Store) SaveModelPricesWithRevision(ctx context.Context, prices map[string]ModelPrice, expectedRevision string) error {
+	s.modelPricesMu.Lock()
+	defer s.modelPricesMu.Unlock()
+	return s.ModelPrices.ReplaceAllWithRevision(ctx, prices, expectedRevision)
+}
+
+func (s *Store) UpdateModelPriceAssociation(ctx context.Context, modelID string, price ModelPrice, expected *ModelPrice) error {
+	s.modelPricesMu.Lock()
+	defer s.modelPricesMu.Unlock()
+	return s.ModelPrices.UpdateAssociation(ctx, modelID, price, expected)
+}
+
 func (s *Store) UpsertSyncedModelPrices(ctx context.Context, prices map[string]ModelPrice) (ModelPriceSyncResult, error) {
 	s.modelPricesMu.Lock()
 	defer s.modelPricesMu.Unlock()
 	return s.ModelPrices.UpsertSynced(ctx, prices)
+}
+
+func (s *Store) UpsertSyncedModelPricesWithWitness(ctx context.Context, prices map[string]ModelPrice, expectedBefore map[string]ModelPrice) (ModelPriceSyncResult, error) {
+	s.modelPricesMu.Lock()
+	defer s.modelPricesMu.Unlock()
+	return s.ModelPrices.UpsertSyncedWithWitness(ctx, prices, expectedBefore)
 }
 
 // WithModelPriceSnapshot prevents model-price mutations while a service reads
