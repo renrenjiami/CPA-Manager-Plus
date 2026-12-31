@@ -1,3 +1,4 @@
+import { resolveMonitoringAutoRefreshDelay } from './model/monitoringAutoRefresh';
 import {
   useCallback,
   useDeferredValue,
@@ -557,7 +558,7 @@ export function MonitoringCenterPage() {
     exportUsage,
     importUsage,
     cancelUsageImport,
-  } = useUsageData({ loadUsageEvents: false });
+  } = useUsageData({ loadUsageEvents: false, loadModelPriceBook: activeDataTab === 'realtime' });
 
   const apiKeyIdParam = useMemo(
     () => new URLSearchParams(location.search).get('apiKeyId')?.trim() || '',
@@ -1078,12 +1079,10 @@ export function MonitoringCenterPage() {
     () => {
       void refreshAll({ includeModelPrices: false }).catch(() => {});
     },
-    isCurrentLayer &&
-      documentVisible &&
-      connectionStatus === 'connected' &&
-      Number(autoRefreshMs) > 0
-      ? Number(autoRefreshMs)
-      : null
+    resolveMonitoringAutoRefreshDelay({
+      isCurrentLayer, documentVisible, connectionStatus, autoRefreshMs,
+      monitoringLoading, monitoringScopeTransitioning,
+    })
   );
   useEffect(() => {
     const becameCurrentLayer = isCurrentLayer && !previousCurrentLayerRef.current;
@@ -1370,7 +1369,9 @@ export function MonitoringCenterPage() {
       scopedSummary.totalCalls > 0 &&
       scopedSummary.totalCost === 0
   );
-  const hasPrices = rawHasPrices && !waitingForPricedAggregate;
+  const hasServerPricedAggregate =
+    Number.isFinite(scopedSummary.totalCost) && scopedSummary.totalCost > 0;
+  const hasPrices = hasServerPricedAggregate || (rawHasPrices && !waitingForPricedAggregate);
   const accountRows = monitoringAccountRows;
   const apiKeyRows = monitoringApiKeyRows;
   const { accountCount, apiKeyCount } = useMemo(

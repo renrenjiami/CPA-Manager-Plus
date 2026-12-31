@@ -213,11 +213,13 @@ export interface UsageImportOptions {
 
 export interface UseUsageDataOptions {
   loadUsageEvents?: boolean;
+  loadModelPriceBook?: boolean;
   paused?: boolean;
 }
 
 export function useUsageData({
   loadUsageEvents = true,
+  loadModelPriceBook = true,
   paused = false,
 }: UseUsageDataOptions = {}): UseUsageDataReturn {
   const managementKey = useAuthStore((state) => state.managementKey);
@@ -1098,7 +1100,7 @@ export function useUsageData({
       setRemoteScopeMutationPending(nextRemotePending);
       // Only reconcile after a confirmed server write completes; never re-trigger
       // automatic reloads/migrations when a peer mutation failed.
-      if (committed && wasRemotePending && !nextRemotePending && !paused) {
+      if (committed && wasRemotePending && !nextRemotePending && !paused && loadModelPriceBook) {
         const expectedScope = modelPricesScopeKey;
         const expectedSwrScopeKey = swrScopeKey;
         queueMicrotask(() => {
@@ -1129,6 +1131,7 @@ export function useUsageData({
   }, [
     applySharedPricesSnapshot,
     availabilityChecking,
+    loadModelPriceBook,
     loadModelPricesFromStorage,
     modelPricesScopeKey,
     paused,
@@ -1139,32 +1142,36 @@ export function useUsageData({
     if (paused) {
       return;
     }
-    const rawPricesSnapshot = !availabilityChecking
-      ? readSwrSnapshot<StoredModelPricesSwrData>(swrScopeKey, MODEL_PRICES_SWR_QUERY_KEY)
-      : null;
-    const normalizedPricesSnapshot = normalizeModelPricesSwrSnapshot(rawPricesSnapshot?.data);
-    const pricesInvalidated = !availabilityChecking && isPricesEntryInvalidated(swrScopeKey);
-    const pricesSnapshot =
-      rawPricesSnapshot &&
-      normalizedPricesSnapshot &&
-      !isUnmigratedEmptySnapshot(normalizedPricesSnapshot.prices)
-        ? {
-            data: normalizedPricesSnapshot,
-            updatedAt: rawPricesSnapshot.updatedAt,
-            isStale: rawPricesSnapshot.isStale,
-          }
+    if (loadModelPriceBook) {
+      const rawPricesSnapshot = !availabilityChecking
+        ? readSwrSnapshot<StoredModelPricesSwrData>(swrScopeKey, MODEL_PRICES_SWR_QUERY_KEY)
         : null;
-    const canReuseFreshPricesSnapshot =
-      Boolean(pricesSnapshot) &&
-      !pricesSnapshot!.isStale &&
-      !pricesInvalidated &&
-      (!modelPriceServiceBase || pricesSnapshot!.data.revisionKnown);
-    if (canReuseFreshPricesSnapshot && pricesSnapshot) {
-      applySharedPricesSnapshot(pricesSnapshot.data, modelPricesScopeKey, pricesSnapshot.updatedAt);
+      const normalizedPricesSnapshot = normalizeModelPricesSwrSnapshot(rawPricesSnapshot?.data);
+      const pricesInvalidated = !availabilityChecking && isPricesEntryInvalidated(swrScopeKey);
+      const pricesSnapshot =
+        rawPricesSnapshot &&
+        normalizedPricesSnapshot &&
+        !isUnmigratedEmptySnapshot(normalizedPricesSnapshot.prices)
+          ? {
+              data: normalizedPricesSnapshot,
+              updatedAt: rawPricesSnapshot.updatedAt,
+              isStale: rawPricesSnapshot.isStale,
+            }
+          : null;
+      const canReuseFreshPricesSnapshot =
+        Boolean(pricesSnapshot) &&
+        !pricesSnapshot!.isStale &&
+        !pricesInvalidated &&
+        (!modelPriceServiceBase || pricesSnapshot!.data.revisionKnown);
+      if (canReuseFreshPricesSnapshot && pricesSnapshot) {
+        applySharedPricesSnapshot(pricesSnapshot.data, modelPricesScopeKey, pricesSnapshot.updatedAt);
+      } else {
+        void loadModelPricesFromStorage({
+          silent: Boolean(pricesSnapshot) && !pricesInvalidated,
+        });
+      }
     } else {
-      void loadModelPricesFromStorage({
-        silent: Boolean(pricesSnapshot) && !pricesInvalidated,
-      });
+      setModelPricesLoading(false);
     }
     const aliasesSnapshot = !availabilityChecking
       ? readSwrSnapshot<ApiKeyAlias[]>(swrScopeKey, API_KEY_ALIASES_SWR_QUERY_KEY)
@@ -1184,6 +1191,7 @@ export function useUsageData({
     isUnmigratedEmptySnapshot,
     loadApiKeyAliases,
     loadModelPricesFromStorage,
+    loadModelPriceBook,
     loadUsage,
     modelPriceServiceBase,
     modelPricesScopeKey,
