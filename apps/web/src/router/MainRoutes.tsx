@@ -30,6 +30,8 @@ const AiProvidersOpenAIModelsPage = lazy(async () => ({ default: (await import('
 const AiProvidersVertexEditPage = lazy(async () => ({ default: (await import('@/pages/AiProvidersVertexEditPage')).AiProvidersVertexEditPage }));
 const OAuthPage = lazy(async () => ({ default: (await import('@/pages/OAuthPage')).OAuthPage }));
 const UsageAnalyticsPage = lazy(async () => ({ default: (await import('@/pages/UsageAnalyticsPage')).UsageAnalyticsPage }));
+const AnnualReviewPage = lazy(async () => ({ default: (await import('@/pages/AnnualReviewPage')).AnnualReviewPage }));
+const AnnualStoryPage = lazy(async () => ({ default: (await import('@/pages/AnnualStoryPage')).AnnualStoryPage }));
 const UsageMaintenancePage = lazy(async () => ({ default: (await import('@/pages/UsageMaintenancePage')).UsageMaintenancePage }));
 const MonitoringCenterPage = lazy(async () => ({ default: (await import('@/pages/MonitoringCenterPage')).MonitoringCenterPage }));
 const AccountActionCandidatesPage = lazy(async () => ({ default: (await import('@/pages/AccountActionCandidatesPage')).AccountActionCandidatesPage }));
@@ -230,17 +232,21 @@ function FeatureGate({
 export function MonitoringGate({
   children,
   unavailablePath,
+  allowStoredData = false,
+  fallback,
 }: {
   children: ReactElement;
   unavailablePath?: string;
+  allowStoredData?: boolean;
+  fallback?: ReactElement | null;
 }) {
   const availability = usePanelFeatureAvailability();
 
   if (availability.checking) {
-    return <SplashScreen variant="content" />;
+    return fallback ?? <SplashScreen variant="content" />;
   }
 
-  if (availability.requestMonitoringAvailable) {
+  if (availability.requestMonitoringAvailable || (allowStoredData && availability.managerServiceAvailable)) {
     return children;
   }
 
@@ -336,6 +342,26 @@ const mainRoutes: RouteObject[] = [
       </MonitoringGate>
     ),
   },
+  ...(__PANEL_LITE__
+    ? []
+    : [
+        {
+          path: '/annual-review',
+          element: (
+            <MonitoringGate allowStoredData fallback={<SplashScreen />}>
+              <AnnualReviewPage />
+            </MonitoringGate>
+          ),
+        },
+        {
+          path: '/annual-story',
+          element: (
+            <MonitoringGate allowStoredData fallback={<SplashScreen />}>
+              <AnnualStoryPage />
+            </MonitoringGate>
+          ),
+        },
+      ]),
   {
     path: '/codex-inspection',
     element: <LegacyAccountsRedirect healthMode="local" />,
